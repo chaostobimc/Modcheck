@@ -13,7 +13,7 @@ Ein modularer, extrem ressourcenschonender All-in-One Community-Bot für **Disco
   - **Team-Monitor (`/teamstatus`, `/checkinactive`)**: Live-Überblick über alle Mods, Vormonats-Trends (`📈`/`📉`), 24h-Stundenprofil & Wochentags-Analyse
   - **Interaktive Ansichten**: Direktes Blättern durch Monate, Jahresübersicht & Zeiträume in `/activity`, `/myactivity`, `/leaderboard` sowie 1-Klick-Stornierung in `/absences`
 - 🎵 **Musik & Radio Player** (`cogs/music.py`)
-  - YouTube-Suche & Direktlinks mit automatischem Multi-Client-Fallback (`tv`, `android`, `ios`, `web`) gegen HTTP-403-Fehler
+  - YouTube-Suche & Direktlinks mit automatischem Multi-Client-Fallback bei Wiedergabefehlern (kein garantierter Schutz gegen YouTube-Sperren)
   - Spotify-Tracks & Playlists (`spotdl` + öffentlicher oEmbed-Fallback ohne API-Keys)
   - 10 vorinstallierte Live-Radiosender + weltweite Suche über die Radio-Browser API
   - **Lautloses Verlassen bei Inaktivität**: Verlässt leere oder inaktive Voice-Kanäle komplett lautlos ohne Chat-Nachrichten
@@ -91,3 +91,22 @@ git pull
 ./venv/bin/pip install -r requirements.txt
 sudo systemctl restart modcheck-bot.service
 ```
+
+
+### YouTube-Wiedergabe / HTTP 403
+
+YouTube ändert regelmäßig seine Anforderungen. Die Wiedergabe benötigt FFmpeg, ein aktuelles `yt-dlp[default]` (inklusive EJS-Skripte) und eine unterstützte JavaScript-Laufzeit: **Deno ab 2.3** oder **Node.js ab 22**. Der Bot aktiviert beide Runtimes für yt-dlp; mindestens eine muss im `PATH` des Bot-Prozesses verfügbar sein. Siehe die [yt-dlp-EJS-Anleitung](https://github.com/yt-dlp/yt-dlp/wiki/EJS). Die FFmpeg-Ausgabe für YouTube wird unterdrückt, damit signierte Stream-URLs nicht ins Log gelangen; ein früher Abbruch wird stattdessen als EOF/Fallback gemeldet.
+
+Nach Bereitstellung der Codeänderungen auf dem Server (Pfad zum venv ggf. anpassen):
+
+```bash
+./venv/bin/python -m pip install -U -r requirements.txt
+./venv/bin/python -m pip check
+./venv/bin/python -m yt_dlp --version
+ffmpeg -version
+deno --version   # alternativ: node --version
+pm2 restart Modcheck --update-env
+pm2 logs Modcheck
+```
+
+`pm2` muss dieselbe virtuelle Umgebung und denselben `PATH` nutzen; die Ausgabe im eigenen Terminal beweist das nicht. Gegebenenfalls die PM2-Konfiguration anpassen und mit `--update-env` neu starten. Falls die Fehler trotz Update weiter auftreten, können YouTube-seitige Einschränkungen, die Server-IP, Cookies oder ein passender PO-Token-Provider eine Rolle spielen. `YOUTUBE_COOKIES_FILE` akzeptiert eine lokale Netscape-Cookie-Datei; `YOUTUBE_POT_PROVIDER_URL` konfiguriert lediglich einen **separat zu installierenden** kompatiblen bgutil-HTTP-Provider. Die Anforderungen und Installationshinweise stehen im [PO-Token-Guide von yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/PO-Token-Guide). Cookies, signierte URLs und Tokens nicht veröffentlichen oder ins Repository einchecken. Ein Provider oder Cookie garantiert keine Wiedergabe.

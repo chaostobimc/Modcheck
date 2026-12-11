@@ -7,6 +7,7 @@ import difflib
 import os
 import random
 import re
+import shlex
 from typing import Any
 from urllib.parse import parse_qs, quote, urlparse
 import aiohttp
@@ -74,21 +75,6 @@ def _get_spotdl():
     return _spotdl_instance
 
 
-_YT_HEADERS = (
-    "Referer: https://www.youtube.com/\r\n"
-    "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/125.0.0.0 Safari/537.36\r\n"
-)
-
-FFMPEG_OPTIONS = {
-    "before_options": (
-        "-nostdin -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "
-        f'-headers "{_YT_HEADERS}"'
-    ),
-    "options": "-vn",
-}
-
 RADIO_FFMPEG_OPTIONS = {
     "before_options": "-nostdin -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5",
     "options": "-vn",
@@ -98,6 +84,8 @@ YDL_TIMEOUTS = {
     "socket_timeout": 20,
     "request_timeout": 20,
     "extractor_retries": 2,
+    # Deno is yt-dlp's default; Node >= 22 is also supported when installed.
+    "js_runtimes": {"deno": {}, "node": {}},
 }
 
 
@@ -1168,19 +1156,38 @@ def _create_audio_source(
 
 
 def _ffmpeg_opts_for_info(info: dict[str, Any] | None) -> dict[str, str]:
-    """Baut FFMPEG_OPTIONS mit den exakt zum yt-dlp-Client passenden HTTP-Headern (z. B. visionOS / Tizen TV)."""
+    """Pass yt-dlp's format headers unchanged to FFmpeg, without header injection."""
     hdrs = (info or {}).get("http_headers")
-    if isinstance(hdrs, dict) and hdrs.get("User-Agent"):
-        ua = str(hdrs["User-Agent"]).replace('"', "'")
-        header_str = f"Referer: https://www.youtube.com/\r\nUser-Agent: {ua}\r\n"
-        return {
-            "before_options": (
-                "-nostdin -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 "
-                f'-headers "{header_str}"'
-            ),
-            "options": "-vn",
-        }
-    return FFMPEG_OPTIONS
+    headers = []
+    if isinstance(hdrs, dict):
+        for key, value in hdrs.items():
+            if not isinstance(key, str) or not re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", key):
+                continue
+            if not isinstance(value, str) or "\r" in value or "\n" in value:
+                continue
+            headers.append(f"{key}: {value}\r\n")
+    # Never log FFmpeg's input URL: YouTube URLs contain short-lived credentials.
+    before = "-nostdin -loglevel quiet -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
+    if headers:
+        before += " -headers " + shlex.quote("".join(headers))
+    return {"before_options": before, "options": "-vn"}
+
+
+def _playback_start_callback(loop, after_cb):
+    """Bridge the Discord audio thread to the event loop, including startup races."""
+    finished = loop.create_future()
+    state = {"started": False}
+
+    def on_loop(err):
+        if state["started"]:
+            after_cb(err)
+        elif not finished.done():
+            finished.set_result(err)
+
+    def callback(err):
+        loop.call_soon_threadsafe(on_loop, err)
+
+    return finished, state, callback
 
 
 async def _wait_for_dave_ready(vc: discord.VoiceClient | None, timeout: float = 3.0) -> None:
@@ -1249,16 +1256,7 @@ async def _play_song_robust(
             if not song.artist:
                 song.artist = _entry_artist(info)
 
-        early_error: list[Exception] = []
-        done_flag = asyncio.Event()
-
-        def _wrapped_after(err: Exception | None) -> None:
-            if not done_flag.is_set():
-                if err:
-                    early_error.append(err)
-                done_flag.set()
-                return
-            after_cb(err)
+        finished, playback_state, _wrapped_after = _playback_start_callback(loop, after_cb)
 
         try:
             await _wait_for_dave_ready(state.voice_client)
@@ -1277,23 +1275,22 @@ async def _play_song_robust(
             print(f"⚠️ [Music] Konnte FFmpeg für Client '{client_label}' nicht starten: {e}")
             continue
 
-        try:
-            await asyncio.wait_for(done_flag.wait(), timeout=2.2)
-            # Innerhalb von 2.2s beendet -> meist 403 Forbidden -> nächsten Client testen!
-            if song.duration == 0 or song.duration > 4 or early_error:
+        done, _ = await asyncio.wait({finished}, timeout=2.2)
+        if done:
+            err = finished.result()
+            # Short tracks may legitimately finish during the startup window.
+            if song.duration == 0 or song.duration > 4 or err:
                 print(
                     f"⚠️ [Music] Stream über '{client_label}' brach früh ab "
-                    f"(err={early_error[0] if early_error else 'EOF'}) – teste Fallback..."
+                    f"(err={err if err else 'EOF'}) – teste Fallback..."
                 )
                 continue
-            # Sehr kurzer Soundeffekt (<= 4s) regulär beendet -> Callback nachreichen!
             song.url = stream_url
             after_cb(None)
             return True
-        except asyncio.TimeoutError:
-            done_flag.set()
-            song.url = stream_url
-            return True
+        playback_state["started"] = True
+        song.url = stream_url
+        return True
 
     return False
 

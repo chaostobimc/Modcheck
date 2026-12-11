@@ -44,3 +44,6 @@ community.json
 # Node.js (falls du Discord.js oder Frontend-Tools nutzt)
 node_modules/
 npm-debug.log*
+
+# Lokale YouTube-Authentifizierung niemals einchecken
+cookies.txt
